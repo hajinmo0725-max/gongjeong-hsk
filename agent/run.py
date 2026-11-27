@@ -224,8 +224,11 @@ def read_state(vault):
         var = (q - s * s / n) / (n - 1)
         if var > 0:
             t_stat = (s / n) / math.sqrt(var / n)
+    lim = [uint(w) for w in view(vault, "limits")]
+    limits = dict(maxTradeBase=lim[0], minTradeInterval=lim[1], maxDeviationTicks=lim[2], maxSlippageBps=lim[3],
+                  maxDailyLossBps=lim[4], stopSlippageBps=lim[5])
     return dict(
-        vault=vault, policy=policy, stage=STAGES[uint(view(vault, "stage")[0])], paused=bool(uint(view(vault, "paused")[0])),
+        vault=vault, policy=policy, limits=limits, stage=STAGES[uint(view(vault, "stage")[0])], paused=bool(uint(view(vault, "paused")[0])),
         roundCount=uint(view(vault, "roundCount")[0]), hasOpenRound=bool(uint(view(vault, "hasOpenRound")[0])),
         scoredRounds=n, eventRounds=uint(view(vault, "eventRounds")[0]), looksTaken=uint(view(vault, "looksTaken")[0]),
         sumDiff=s, sumDiffSquared=q, tStatistic=t_stat, meanDiff=(s / n / 1e8 if n else None),
