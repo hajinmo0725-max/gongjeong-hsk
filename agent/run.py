@@ -365,9 +365,13 @@ def main():
         os.makedirs(os.path.join(DATA, "rationales"), exist_ok=True)
         with open(os.path.join(DATA, "rationales", "%05d.json" % state["roundCount"]), "w") as f:
             f.write(text)
-        traded = maybe_trade(state, forecast_bp, rationale, rationale_hash)
-        if traded:
-            actions.append(dict(action=traded[0], tx=traded[1]))
+        try:
+            traded = maybe_trade(state, forecast_bp, rationale, rationale_hash)
+            if traded:
+                actions.append(dict(action=traded[0], tx=traded[1]))
+        except Exception as ex:  # noqa: BLE001
+            # A refused trade (cooldown, price guard, cap) must not stop the forecast from going out.
+            actions.append(dict(action="trade-skipped", reason=str(ex)[-200:]))
         tx = send(vault, "submitForecast(uint16[3],bytes32)", "[%d,%d,%d]" % tuple(forecast_bp), rationale_hash)
         actions.append(dict(action="forecast", round=state["roundCount"], forecast=forecast_bp, method=rationale["method"], tx=tx))
         state = read_state(vault)
