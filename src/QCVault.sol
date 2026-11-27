@@ -35,7 +35,8 @@ contract QCVault {
         None,
         Open,
         Scored,
-        Voided
+        Voided,
+        Forfeited
     }
 
     uint8 internal constant DOWN = 0;
@@ -43,7 +44,8 @@ contract QCVault {
     uint8 internal constant UP = 2;
 
     uint8 internal constant VOID_TRADED = 1;
-    uint8 internal constant VOID_EXPIRED = 2;
+    /// @notice Score difference booked for a forfeited round: one full Brier unit against the agent.
+    uint256 public constant FORFEIT_PENALTY = 1e8;
 
     struct Round {
         uint40 startTime;
@@ -94,6 +96,7 @@ contract QCVault {
     error Reentrancy();
     error RoundAlreadyOpen();
     error NoOpenRound();
+    error RoundOpen();
     error TooEarly();
     error BadPolicy();
     error BadLimits();
@@ -126,6 +129,9 @@ contract QCVault {
         uint256 cusum
     );
     event RoundVoided(uint256 indexed roundId, uint8 reason);
+    event RoundForfeited(
+        uint256 indexed roundId, int256 scoreDiff, uint256 scoredRounds, int256 sumDiff, uint256 sumDiffSquared, uint256 cusum
+    );
     event StageChanged(Stage indexed from, Stage indexed to, uint256 scoredRounds, int256 cusumRef, uint256 cusumLimit);
     event Swapped(bool indexed riskOn, uint256 amountIn, uint256 amountOut, int24 twapTick, bytes32 rationaleHash);
     event StoppedOut(int24 twapAssetTick, uint256 assetSold, uint256 baseReceived);
@@ -276,13 +282,30 @@ contract QCVault {
         uint256 end = uint256(r.startTime) + policy.horizon;
         if (block.timestamp < end) revert TooEarly();
 
-        if (r.traded || block.timestamp > end + policy.resolveGrace) {
+        // Only the permissionless stop-out can trade during a round; such a round is not scored.
+        if (r.traded) {
             r.status = RoundStatus.Voided;
-            emit RoundVoided(roundId, r.traded ? VOID_TRADED : VOID_EXPIRED);
+            emit RoundVoided(roundId, VOID_TRADED);
             return RoundStatus.Voided;
         }
 
-        int24 endTick = _assetTwapTick();
+        // A round left unresolved past the grace period is forfeited, not forgotten. If it were
+        // simply dropped, the agent could discard its losing rounds by not resolving them.
+        if (block.timestamp > end + policy.resolveGrace) {
+            int256 penalty = -int256(FORFEIT_PENALTY);
+            r.scoreDiff = int64(penalty);
+            r.status = RoundStatus.Forfeited;
+            scoredRounds += 1;
+            sumDiff += penalty;
+            sumDiffSquared += FORFEIT_PENALTY * FORFEIT_PENALTY;
+            _updateStage(penalty);
+            emit RoundForfeited(roundId, penalty, scoredRounds, sumDiff, sumDiffSquared, cusum);
+            return RoundStatus.Forfeited;
+        }
+
+        // The end price is the TWAP at the horizon itself, read back from the pool's oracle, so
+        // the result does not depend on when within the grace period someone calls resolve().
+        int24 endTick = _assetTwapTickAt(uint32(block.timestamp - end));
         int256 change = int256(endTick) - int256(r.startTick);
         int256 band = int256(policy.deadbandTicks);
         uint8 outcome = change > band ? UP : (change < -band ? DOWN : FLAT);
@@ -324,6 +347,9 @@ contract QCVault {
     {
         if (paused) revert IsPaused();
         if (amountIn == 0) revert ZeroAmount();
+        // The agent trades between rounds only. Otherwise it could nudge the price toward its own
+        // forecast, or void a round that is going badly by trading during it.
+        if (_hasOpenRound()) revert RoundOpen();
 
         int24 twapPoolTick = _checkedTwapTick();
         uint256 navNow = _rollDay(twapPoolTick);
@@ -479,6 +505,11 @@ contract QCVault {
 
     function _markTraded() private {
         if (_hasOpenRound()) _rounds[_rounds.length - 1].traded = true;
+    }
+
+    function _assetTwapTickAt(uint32 endAgo) private view returns (int24) {
+        int24 t = TwapLib.meanTickEndingAgo(address(pool), policy.twapWindow, endAgo);
+        return assetIsToken0 ? t : -t;
     }
 
     function _assetTwapTick() private view returns (int24) {

@@ -188,17 +188,28 @@ contract QCVaultTest is V3Fixture {
         assertEq(next[2], 5000);
     }
 
-    function test_expiredRoundIsVoided() public {
+    function test_expiredRoundIsForfeitedNotForgotten() public {
         vm.prank(agent);
         uint256 id = vault.submitForecast(_confident(MOVE_FLAT), bytes32(0));
         _skip(HORIZON + GRACE + 1);
         vault.resolve();
-        assertEq(uint8(vault.getRound(id).status), uint8(QCVault.RoundStatus.Voided));
-        assertEq(vault.scoredRounds(), 0);
+        assertEq(uint8(vault.getRound(id).status), uint8(QCVault.RoundStatus.Forfeited));
+        assertEq(vault.scoredRounds(), 1, "the round counts");
+        assertEq(vault.sumDiff(), -1e8, "and it counts fully against the agent");
         assertFalse(vault.hasOpenRound());
     }
 
-    // -------------------------------------------------------- qualification
+    function test_outcomeIsFixedAtTheHorizonWhateverTheResolveTime() public {
+        vm.prank(agent);
+        uint256 id = vault.submitForecast(_confident(MOVE_UP), bytes32(0));
+        _skip(HORIZON); // nothing happened by the horizon: the true outcome is Flat
+        _buy(3_000e6); // the price rises only afterwards
+        _skip(GRACE - 60);
+        vault.resolve(); // resolving late must not turn the miss into a hit
+        QCVault.Round memory r = vault.getRound(id);
+        assertEq(r.outcome, 1, "still Flat");
+        assertLt(r.scoreDiff, 0);
+    }
 
     function test_noStageChangeBeforeTheFixedLook() public {
         _runSkilled(TIER1_ROUNDS - 1);
@@ -374,18 +385,34 @@ contract QCVaultTest is V3Fixture {
         vault.swap(true, 5e6, 0, bytes32(0));
     }
 
-    function test_roundWithOwnTradeIsVoided() public {
+    function test_agentCannotTradeWhileARoundIsOpen() public {
         _runSkilled(TIER1_ROUNDS);
+        vm.prank(agent);
+        vault.submitForecast(_confident(MOVE_UP), bytes32(0));
+
+        uint256 minOut = _minOut(true, 5e6);
+        vm.prank(agent);
+        vm.expectRevert(QCVault.RoundOpen.selector);
+        vault.swap(true, 5e6, minOut, bytes32(0));
+    }
+
+    function test_stopOutDuringARoundVoidsIt() public {
+        _runSkilled(TIER1_ROUNDS);
+        _agentSwap(true, 5e6); // between rounds: allowed
         uint256 scoredBefore = vault.scoredRounds();
 
         vm.prank(agent);
         uint256 id = vault.submitForecast(_confident(MOVE_UP), bytes32(0));
-        _agentSwap(true, 5e6);
+        int24 startTick = vault.getRound(id).startTick;
+        vm.prank(owner);
+        vault.setStop(true, startTick + 100); // already below the stop price
+        vm.prank(stranger);
+        vault.stopOut();
+
         _skip(HORIZON);
         vault.resolve();
-
         assertEq(uint8(vault.getRound(id).status), uint8(QCVault.RoundStatus.Voided));
-        assertEq(vault.scoredRounds(), scoredBefore, "a self-influenced round is not scored");
+        assertEq(vault.scoredRounds(), scoredBefore);
     }
 
     function test_haltedAgentCanStillUnwind() public {

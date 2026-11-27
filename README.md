@@ -23,6 +23,10 @@ using the statistics a factory uses to qualify and monitor a process:
 4. **Monitor.** After qualification a one-sided CUSUM chart watches the same differences. When it
    crosses its limit the agent is halted and can only reduce exposure until the owner requalifies it.
 
+The agent cannot improve its record by choosing what gets scored: it may not trade while a round
+is open, the end price is read from the pool's oracle at the horizon itself rather than at the moment
+someone resolves the round, and a round left unresolved is booked as a loss.
+
 Everything above runs on-chain in `src/QCVault.sol`; the arithmetic is in `src/libraries/QCStats.sol`.
 The agent can never withdraw. The owner always can.
 

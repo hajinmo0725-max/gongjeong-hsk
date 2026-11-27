@@ -27,7 +27,7 @@ LOG_1P0001 = math.log(1.0001)
 TOPIC_SWAP = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
 UA = {"Content-Type": "application/json", "User-Agent": "gongjeong-agent"}
 STAGES = ["Unqualified", "Tier1", "Tier2", "Halted"]
-STATUSES = ["None", "Open", "Scored", "Voided"]
+STATUSES = ["None", "Open", "Scored", "Voided", "Forfeited"]
 
 SEL = {
     "hasOpenRound": "0xd7b38179", "roundCount": "0x127f0b3f", "getRound": "0x8f1327c0", "getPolicy": "0xce1e4626",

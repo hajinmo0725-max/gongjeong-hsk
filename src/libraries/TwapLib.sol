@@ -14,10 +14,17 @@ library TwapLib {
     /// @notice Arithmetic mean tick over the last `window` seconds, rounded toward negative infinity.
     /// @dev Reverts (inside the pool) when the buffer does not reach back `window` seconds.
     function meanTick(address pool, uint32 window) internal view returns (int24 tick) {
+        return meanTickEndingAgo(pool, window, 0);
+    }
+
+    /// @notice Mean tick over the `window` seconds that ended `endAgo` seconds ago.
+    /// @dev Lets a caller measure the price at a fixed past moment no matter when it asks, as long
+    ///      as the pool's oracle still holds observations that old. Reverts otherwise.
+    function meanTickEndingAgo(address pool, uint32 window, uint32 endAgo) internal view returns (int24 tick) {
         if (window == 0) revert ZeroWindow();
         uint32[] memory ago = new uint32[](2);
-        ago[0] = window;
-        ago[1] = 0;
+        ago[0] = endAgo + window;
+        ago[1] = endAgo;
         (int56[] memory cumulative,) = IUniswapV3PoolMinimal(pool).observe(ago);
         int56 delta = cumulative[1] - cumulative[0];
         int56 span = int56(uint56(window));
