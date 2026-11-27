@@ -64,13 +64,16 @@ contract QCVault {
         uint32 twapWindow; // seconds averaged for the start and end price
         uint32 resolveGrace; // seconds after the horizon in which a round can still be scored
         int24 deadbandTicks; // |change| at or below this is Flat
-        uint32 tier1Rounds; // sample size of the first look
+        uint32 tier1Rounds; // smallest sample size of the first look
+        uint32 tier1MinEvents; // non-flat outcomes the sample must contain before the first look
         uint32 tier1ZX1000; // critical value of the first look, times 1000
         uint16 tier1CapBps; // share of maxTradeBase available in Tier1
-        uint32 tier2Rounds; // sample size of the second look
+        uint32 tier2Rounds; // smallest sample size of the second look
+        uint32 tier2MinEvents; // non-flat outcomes required before the second look
         uint32 tier2ZX1000;
         uint32 cusumKX1000; // slack below the in-control mean, in standard deviations times 1000
         uint32 cusumHX1000; // decision interval, in standard deviations times 1000
+        uint16 probationCapBps; // share of maxTradeBase available before qualification (0 = none)
     }
 
     /// @notice Ordinary trading guards, set by the owner within fixed bounds.
@@ -152,15 +155,23 @@ contract QCVault {
     bool public paused;
     Stage public stage;
 
-    Policy public policy;
+    /// @dev Read through `getPolicy()`: the struct has too many fields for an automatic getter.
+    Policy internal policy;
     Limits public limits;
 
     Round[] private _rounds;
-    uint32[3] private _counts; // outcomes of scored rounds: [down, flat, up]
+    /// @dev Outcome counts behind the baseline forecast: [down, flat, up]. They start from a
+    ///      prior taken from market history, so the baseline is informed from the first round and
+    ///      an agent cannot qualify merely by knowing the base rates better than an empty table.
+    uint32[3] private _counts;
 
     uint256 public scoredRounds; // n
     int256 public sumDiff; // S
     uint256 public sumDiffSquared; // Q
+    /// @notice Scored rounds in the current record whose outcome was not Flat.
+    uint256 public eventRounds;
+    /// @notice Qualification looks already taken on the current record (0, 1 or 2).
+    uint8 public looksTaken;
 
     uint256 public cusum; // C
     int256 public cusumRef; // in-control mean minus slack, fixed when a tier is granted
@@ -204,7 +215,8 @@ contract QCVault {
         address base_,
         uint256 hardCapBase_,
         Policy memory policy_,
-        Limits memory limits_
+        Limits memory limits_,
+        uint32[3] memory priorCounts_
     ) {
         if (owner_ == address(0) || pool_ == address(0) || router_ == address(0)) revert BadToken();
         owner = owner_;
@@ -220,6 +232,7 @@ contract QCVault {
         assetIsToken0 = asset == token0;
         poolFee = IUniswapV3PoolMinimal(pool_).fee();
         hardCapBase = hardCapBase_;
+        _setPrior(priorCounts_);
 
         _validatePolicy(policy_);
         _validateLimits(limits_, hardCapBase_);
@@ -284,6 +297,7 @@ contract QCVault {
         r.status = RoundStatus.Scored;
 
         _counts[outcome] += 1;
+        if (outcome != 1) eventRounds += 1;
         scoredRounds += 1;
         sumDiff += d;
         sumDiffSquared += uint256(d * d);
@@ -395,11 +409,12 @@ contract QCVault {
 
     /// @notice Change the scoring procedure. Scores under different rules are not comparable, so
     ///         the record is discarded.
-    function setPolicy(Policy calldata policy_) external onlyOwner {
+    /// @param priorCounts_ Outcome counts the baseline starts from under the new rules.
+    function setPolicy(Policy calldata policy_, uint32[3] calldata priorCounts_) external onlyOwner {
         if (_hasOpenRound()) revert RoundAlreadyOpen();
         _validatePolicy(policy_);
         policy = policy_;
-        delete _counts;
+        _setPrior(priorCounts_);
         _resetRecord();
         emit PolicyChanged(policy_);
     }
@@ -410,7 +425,8 @@ contract QCVault {
     function tradeCapBase() public view returns (uint256) {
         if (stage == Stage.Tier2) return limits.maxTradeBase;
         if (stage == Stage.Tier1) return (limits.maxTradeBase * policy.tier1CapBps) / 10_000;
-        return 0;
+        if (stage == Stage.Unqualified) return (limits.maxTradeBase * policy.probationCapBps) / 10_000;
+        return 0; // Halted
     }
 
     /// @notice Vault value in base units, with the asset valued at the pool TWAP.
@@ -428,6 +444,10 @@ contract QCVault {
 
     function hasOpenRound() external view returns (bool) {
         return _hasOpenRound();
+    }
+
+    function getPolicy() external view returns (Policy memory) {
+        return policy;
     }
 
     function outcomeCounts() external view returns (uint32[3] memory) {
@@ -535,12 +555,20 @@ contract QCVault {
             }
         }
 
-        // Stage decisions are taken only at two fixed sample sizes. Testing after every round
-        // would inflate the chance of qualifying an agent with no skill.
+        // Stage decisions are taken at two looks only. Testing after every round would inflate
+        // the chance of qualifying an agent with no skill. A look waits until the sample is large
+        // enough and contains enough non-flat outcomes: when to look depends on the market, never
+        // on the agent's score. Without the event requirement an overconfident "always flat"
+        // forecaster could collect small wins through a quiet stretch and pass.
         uint256 n = scoredRounds;
-        if (n == policy.tier1Rounds) {
+        uint8 looks = looksTaken;
+        if (looks == 0) {
+            if (n < policy.tier1Rounds || eventRounds < policy.tier1MinEvents) return;
+            looksTaken = 1;
             if (QCStats.passes(n, sumDiff, sumDiffSquared, policy.tier1ZX1000)) _grant(Stage.Tier1);
-        } else if (n == policy.tier2Rounds) {
+        } else if (looks == 1) {
+            if (n < policy.tier2Rounds || eventRounds < policy.tier2MinEvents) return;
+            looksTaken = 2;
             if (QCStats.passes(n, sumDiff, sumDiffSquared, policy.tier2ZX1000)) {
                 _grant(Stage.Tier2);
             } else if (QCStats.passes(n, sumDiff, sumDiffSquared, policy.tier1ZX1000)) {
@@ -573,11 +601,18 @@ contract QCVault {
         emit StageChanged(from, to, scoredRounds, cusumRef, cusumLimit);
     }
 
+    function _setPrior(uint32[3] memory prior) private {
+        if (uint256(prior[0]) + prior[1] + prior[2] > 100_000) revert BadPolicy();
+        _counts = prior;
+    }
+
     function _resetRecord() private {
         uint256 discarded = scoredRounds;
         scoredRounds = 0;
         sumDiff = 0;
         sumDiffSquared = 0;
+        eventRounds = 0;
+        looksTaken = 0;
         cusum = 0;
         cusumRef = 0;
         cusumLimit = 0;
@@ -591,6 +626,9 @@ contract QCVault {
         if (p.resolveGrace < 30 || p.resolveGrace > 7 days) revert BadPolicy();
         if (p.deadbandTicks < 0 || p.deadbandTicks > 2000) revert BadPolicy();
         if (p.tier1Rounds < 10 || p.tier2Rounds <= p.tier1Rounds) revert BadPolicy();
+        if (p.tier1MinEvents > p.tier1Rounds || p.tier2MinEvents > p.tier2Rounds) revert BadPolicy();
+        if (p.tier2MinEvents < p.tier1MinEvents) revert BadPolicy();
+        if (p.probationCapBps > p.tier1CapBps) revert BadPolicy();
         if (p.tier1ZX1000 < 1000 || p.tier1ZX1000 > 5000) revert BadPolicy();
         if (p.tier2ZX1000 < p.tier1ZX1000 || p.tier2ZX1000 > 5000) revert BadPolicy();
         if (p.tier1CapBps == 0 || p.tier1CapBps > 10_000) revert BadPolicy();

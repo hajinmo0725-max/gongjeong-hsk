@@ -27,9 +27,11 @@ contract QCVaultTest is V3Fixture {
 
     function setUp() public {
         _deployV3();
-        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, _policy(), _limits());
+        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, _policy(), _limits(), _noPrior());
         base.mint(address(vault), FUNDING);
     }
+
+    function _noPrior() internal pure returns (uint32[3] memory prior) {}
 
     function _policy() internal pure returns (QCVault.Policy memory) {
         return QCVault.Policy({
@@ -38,12 +40,15 @@ contract QCVaultTest is V3Fixture {
             resolveGrace: GRACE,
             deadbandTicks: 10,
             tier1Rounds: TIER1_ROUNDS,
+            tier1MinEvents: 0,
             tier1ZX1000: 1645,
             tier1CapBps: 2000,
             tier2Rounds: TIER2_ROUNDS,
+            tier2MinEvents: 0,
             tier2ZX1000: 2326,
             cusumKX1000: 500,
-            cusumHX1000: 4000
+            cusumHX1000: 4000,
+            probationCapBps: 0
         });
     }
 
@@ -240,7 +245,7 @@ contract QCVaultTest is V3Fixture {
     function test_tier1IsRevokedAtSecondLookWhenSkillFades() public {
         QCVault.Policy memory p = _policy();
         p.cusumHX1000 = 20_000;
-        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, p, _limits());
+        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, p, _limits(), _noPrior());
 
         _runSkilled(TIER1_ROUNDS);
         assertEq(uint8(vault.stage()), uint8(QCVault.Stage.Tier1));
@@ -472,7 +477,7 @@ contract QCVaultTest is V3Fixture {
         QCVault.Policy memory p = _policy();
         p.deadbandTicks = 20;
         vm.prank(owner);
-        vault.setPolicy(p);
+        vault.setPolicy(p, _noPrior());
         assertEq(uint8(vault.stage()), uint8(QCVault.Stage.Unqualified));
         assertEq(vault.scoredRounds(), 0);
         uint32[3] memory counts = vault.outcomeCounts();
@@ -484,17 +489,121 @@ contract QCVaultTest is V3Fixture {
         p.tier2Rounds = p.tier1Rounds;
         vm.prank(owner);
         vm.expectRevert(QCVault.BadPolicy.selector);
-        vault.setPolicy(p);
+        vault.setPolicy(p, _noPrior());
 
         p = _policy();
         p.twapWindow = p.horizon + 1;
         vm.prank(owner);
         vm.expectRevert(QCVault.BadPolicy.selector);
-        vault.setPolicy(p);
+        vault.setPolicy(p, _noPrior());
     }
 
     function test_constructorRejectsForeignBaseToken() public {
         vm.expectRevert(QCVault.BadToken.selector);
-        new QCVault(owner, agent, pool, router, address(0xBEEF), MAX_TRADE, _policy(), _limits());
+        new QCVault(owner, agent, pool, router, address(0xBEEF), MAX_TRADE, _policy(), _limits(), _noPrior());
+    }
+
+    // ------------------------------------------------- informed baseline, events, probation
+
+    function test_priorMakesTheBaselineInformedFromRoundOne() public {
+        uint32[3] memory prior = [uint32(5), 90, 5];
+        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, _policy(), _limits(), prior);
+        uint16[3] memory b = vault.currentBaseline();
+        assertEq(uint256(b[0]) + b[1] + b[2], 10_000);
+        assertEq(b[0], 582); // (5 + 1) / (100 + 3)
+        assertEq(b[2], 582);
+        assertGt(b[1], 8800);
+
+        // An agent that only recites the base rate gains nothing against it.
+        QCVault.Round memory r = _round(b, MOVE_FLAT);
+        assertEq(r.scoreDiff, 0);
+        assertEq(vault.sumDiff(), 0);
+    }
+
+    function test_quietStretchAloneCannotQualifyAnOverconfidentAgent() public {
+        QCVault.Policy memory p = _policy();
+        p.tier1MinEvents = 3;
+        p.tier2MinEvents = 6;
+        uint32[3] memory prior = [uint32(5), 90, 5];
+        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, p, _limits(), prior);
+        uint16[3] memory alwaysFlat = [uint16(100), 9800, 100];
+
+        // Twelve quiet rounds: a small win every time, so the bare t test would pass ...
+        for (uint256 i; i < TIER1_ROUNDS; ++i) _round(alwaysFlat, MOVE_FLAT);
+        assertTrue(vault.wouldPass(1645));
+        // ... but no look is taken until the sample contains real price moves.
+        assertEq(vault.looksTaken(), 0);
+        assertEq(uint8(vault.stage()), uint8(QCVault.Stage.Unqualified));
+
+        // The moves arrive, the same forecast is badly wrong on each, and the look fails.
+        _round(alwaysFlat, MOVE_UP);
+        _round(alwaysFlat, MOVE_DOWN);
+        assertEq(vault.looksTaken(), 0);
+        _round(alwaysFlat, MOVE_UP);
+        assertEq(vault.eventRounds(), 3);
+        assertEq(vault.looksTaken(), 1);
+        assertEq(uint8(vault.stage()), uint8(QCVault.Stage.Unqualified));
+        assertLt(vault.sumDiff(), 0);
+    }
+
+    function test_lookWaitsForEventsThenGrantsASkilledAgent() public {
+        QCVault.Policy memory p = _policy();
+        p.tier1MinEvents = 10;
+        p.tier2MinEvents = 10;
+        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, p, _limits(), _noPrior());
+
+        _runSkilled(TIER1_ROUNDS); // 12 rounds hold only 8 non-flat outcomes
+        assertEq(vault.eventRounds(), 8);
+        assertEq(uint8(vault.stage()), uint8(QCVault.Stage.Unqualified));
+        _runSkilled(3); // rounds 13 to 15 add two more
+        assertEq(vault.eventRounds(), 10);
+        assertEq(uint8(vault.stage()), uint8(QCVault.Stage.Tier1));
+    }
+
+    function test_probationAllowsOnlySmallTradesBeforeQualification() public {
+        QCVault.Policy memory p = _policy();
+        p.probationCapBps = 500; // 5% of the per-trade limit
+        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, p, _limits(), _noPrior());
+        base.mint(address(vault), FUNDING);
+        _skip(WINDOW + 1);
+
+        assertEq(vault.tradeCapBase(), MAX_TRADE / 20);
+        _agentSwap(true, MAX_TRADE / 20);
+
+        _skip(301);
+        uint256 over = MAX_TRADE / 20 + 1;
+        uint256 minOut = _minOut(true, over);
+        vm.prank(agent);
+        vm.expectRevert(QCVault.OverCap.selector);
+        vault.swap(true, over, minOut, bytes32(0));
+    }
+
+    function test_haltRemovesEvenTheProbationAllowance() public {
+        QCVault.Policy memory p = _policy();
+        p.probationCapBps = 500;
+        vault = new QCVault(owner, agent, pool, router, address(base), MAX_TRADE, p, _limits(), _noPrior());
+        base.mint(address(vault), FUNDING);
+
+        _runSkilled(TIER1_ROUNDS);
+        for (uint256 i; i < 4; ++i) {
+            int8 move = _pattern(i);
+            _round(_wrong(move), move);
+        }
+        assertEq(uint8(vault.stage()), uint8(QCVault.Stage.Halted));
+        assertEq(vault.tradeCapBase(), 0);
+    }
+
+    function test_policyRejectsInconsistentEventAndProbationSettings() public {
+        QCVault.Policy memory p = _policy();
+        p.tier1MinEvents = TIER1_ROUNDS + 1;
+        vm.startPrank(owner);
+        vm.expectRevert(QCVault.BadPolicy.selector);
+        vault.setPolicy(p, _noPrior());
+
+        p = _policy();
+        p.probationCapBps = p.tier1CapBps + 1;
+        vm.expectRevert(QCVault.BadPolicy.selector);
+        vault.setPolicy(p, _noPrior());
+        vm.stopPrank();
     }
 }
