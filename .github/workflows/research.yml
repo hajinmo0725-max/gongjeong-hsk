@@ -1,0 +1,34 @@
+name: research
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Days of pool history to collect
+        default: "45"
+  push:
+    branches: [main]
+    paths: ["research/collect.py", ".github/workflows/research.yml"]
+permissions:
+  contents: write
+concurrency: research
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Collect pool history and reference prices (read-only)
+        env:
+          DAYS: ${{ inputs.days || '45' }}
+        run: python research/collect.py
+      - name: Commit data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet && exit 0
+          git commit -m "data: refresh pool history"
+          git pull --rebase
+          git push
