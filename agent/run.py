@@ -304,18 +304,22 @@ def maybe_trade(state, forecast_bp, rationale, rationale_hash):
     if os.environ.get("TRADING_ENABLED", "").lower() != "true" or state["paused"] or not state["assetIsToken0"]:
         return None
     vault, f = state["vault"], rationale["features"]
-    if f.get("gap") is None:
-        return None
     twap = f["twapTick"]
     price_raw = 1.0001 ** twap  # base units per asset unit
     asset_bal, base_bal = balance(state["asset"], vault), balance(state["base"], vault)
     edge = (forecast_bp[2] - forecast_bp[0]) / 10000
     haircut = 0.997 * 0.995  # pool fee, then half of the vault's 1% slippage allowance
-    if asset_bal * price_raw > 100_000 and (edge <= 0 or f["gap"] <= 0):  # more than 0.10 USDT of asset held
-        min_out = int(asset_bal * price_raw * haircut)
-        return ("de-risk", send(vault, "swap(bool,uint256,uint256,bytes32)", "false", asset_bal, min_out, rationale_hash))
+    holding = asset_bal * price_raw > 100_000  # more than 0.10 USDT of the asset
+    no_reference = f.get("gap") is None
+    # A halted agent only unwinds. Otherwise leave when the forecast or the reference gap turns.
+    if holding and (state["stage"] == "Halted" or (not no_reference and (edge <= 0 or f["gap"] <= 0))):
+        amount = min(asset_bal, int(state["limits"]["maxTradeBase"] * 0.98 / price_raw))
+        min_out = int(amount * price_raw * haircut)
+        return ("de-risk", send(vault, "swap(bool,uint256,uint256,bytes32)", "false", amount, min_out, rationale_hash))
+    if no_reference or holding:
+        return None
     cap = min(state["tradeCapBase"], base_bal)
-    if asset_bal * price_raw <= 100_000 and cap > 0 and edge >= 0.10 and f["gap"] >= 40:
+    if cap > 0 and edge >= 0.10 and f["gap"] >= 40:
         min_out = int(cap / price_raw * haircut)
         return ("risk-on", send(vault, "swap(bool,uint256,uint256,bytes32)", "true", cap, min_out, rationale_hash))
     return None
