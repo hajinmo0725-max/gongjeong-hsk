@@ -350,6 +350,13 @@ def main():
     if state["hasOpenRound"]:
         cur = read_round(vault, state["roundCount"] - 1)
         due = cur["startTime"] + pol["horizon"]
+        wait_limit = int(os.environ.get("WAIT_IF_DUE_WITHIN", "0"))
+        if 0 < due - now_ts <= wait_limit:
+            # Scheduled runs are irregular. If the round ends soon, wait for it here instead of
+            # leaving it to the next run, so rounds follow one another without long gaps.
+            print("round %d resolves in %d s: waiting" % (cur["id"], due - now_ts))
+            time.sleep(due - now_ts + 6)
+            head, now_ts = latest_block()
         if now_ts < due:
             print("round %d resolves in %d s" % (cur["id"], due - now_ts))
         else:

@@ -24,6 +24,7 @@ jobs:
         env:
           AGENT_KEY: ${{ secrets.AGENT_KEY }}
           TRADING_ENABLED: ${{ vars.TRADING_ENABLED }}
+          WAIT_IF_DUE_WITHIN: "1500"
         run: python3 agent/run.py
       - name: Commit the ledger
         if: steps.dep.outputs.ready == 'true'

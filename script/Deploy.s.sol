@@ -51,7 +51,7 @@ contract Deploy is Script {
         return QCVault.Policy({
             horizon: 2 hours,
             twapWindow: 10 minutes,
-            resolveGrace: 1 hours,
+            resolveGrace: 6 hours, // the outcome is fixed at the horizon, so a long grace only tolerates a late caller
             deadbandTicks: 5,
             tier1Rounds: 30,
             tier1MinEvents: 8,
