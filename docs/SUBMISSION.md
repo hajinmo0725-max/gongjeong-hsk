@@ -1,11 +1,11 @@
 # Submission material
 
 Text for the DoraHacks BUIDL page, a script for the demo video, and a Korean pitch for demo day.
-Replace the two placeholders once the vault is on mainnet: `<VAULT_ADDRESS>` and `<LIVE_NUMBERS>`.
+The BUIDL text below is written for a submission made before mainnet deployment. The demo script and Korean pitch further down still contain placeholders (`<VAULT_ADDRESS>`, `<LIVE_NUMBERS>`) for after deployment.
 
 ## BUIDL page (English)
 
-**Name:** Gongjeong (공정)
+**Name:** Gongjeong (공정) with TradeNyang
 
 **Track:** AI Agent Trading
 
@@ -14,13 +14,15 @@ Replace the two placeholders once the vault is on mainnet: `<VAULT_ADDRESS>` and
 **The problem**
 
 Agent vaults usually answer one question: how much may the agent trade? Position caps, stop-losses and
-slippage limits all bound the damage of a bad trade. None of them asks whether the agent is any good.
+slippage limits bound the damage of a bad trade. None of them asks whether the agent is any good.
 An agent with no edge trades inside its limits forever and bleeds fees.
 
-**What Gongjeong does**
+**What we built**
 
-It applies the two tools a factory uses on a production process, acceptance testing and control
-charts, to a trading agent, and it does so on-chain.
+Two parts that work together.
+
+*Gongjeong* is the on-chain side: a vault, an agent, and a qualification gate. It applies acceptance
+testing and control charts, the tools a factory uses on a production process, to a trading agent.
 
 1. Every two hours the agent commits a probability forecast (down, flat, up) for the HSKSwap WHSK/USDT pool.
 2. The vault reads the pool's own TWAP at the horizon and scores the forecast with the Brier score, next to a baseline that only knows past outcome frequencies.
@@ -31,34 +33,42 @@ The agent cannot improve its record by choosing what gets scored. It may not tra
 open, the result is read from the oracle at the horizon rather than when someone resolves the round,
 and a round left unresolved is booked as a loss. The agent key can never withdraw.
 
-**What we found by testing it on real data**
+*TradeNyang* is the conversational side: an MCP server and Korean dashboard for HSKSwap. Connected to
+an AI client such as Claude or Codex, it searches pools, compares quotes across fee tiers with the
+on-chain Quoter, and analyses liquidity. We added tools that read the Gongjeong vault, so a user can
+ask in plain language what stage the agent is in, how its forecasts have scored, what its trading cap
+is, and why it is not allowed to trade right now.
 
-We collected 45 days of the pool's swaps before deploying and replayed the rules over them.
+**What we found by testing on real HSKSwap data**
 
-- Our first design had a hole. Against a baseline that starts with no knowledge, a forecaster with no skill passed the gate 55 to 75% of the time. We fixed it: the baseline starts from historical frequencies and a look waits for enough rounds in which the price moved. No-skill forecasters now pass 0 to 11% of the time.
+We collected 45 days of the pool's swaps and replayed the rules over them.
+
+- One address makes 95% of the pool's swaps and trades toward a reference venue's price. Daily volume is about 0.2% of the pool's value. On this market nobody can honestly show sustained profit, so we measured forecasting skill instead.
+- Our first gate had a hole. Against a baseline that starts with no knowledge, a forecaster with no skill passed 55 to 75% of the time. We fixed it: the baseline starts from historical frequencies and a look waits for enough rounds in which the price moved. No-skill forecasters now pass 0 to 11% of the time.
 - On 204 rounds the forecaster had not seen, it failed the first look, earned the full tier at round 67, and was halted by the control chart at round 192. Two no-skill forecasters never qualified.
-- The forecaster's edge is small. It may well stay unqualified on mainnet during the hackathon. That is the mechanism working.
 
-**On mainnet**
+**Status on HSK Chain**
 
-Vault: `<VAULT_ADDRESS>` on HSK Chain (chain ID 177), trading through HSKSwap's SwapRouter02.
-Record so far: `<LIVE_NUMBERS>`. The agent runs from GitHub Actions every 20 minutes and publishes
-every forecast with its inputs; the hash of that file is stored on-chain with the forecast.
+The contract is not on mainnet yet at submission time. It has been run against the live HSKSwap pool,
+router and USDT on a fork of HSK Chain mainnet (buy, forecast, resolve, sell, withdraw), and the
+deployment workflow is ready. We will deploy to mainnet if selected for the demo, as the rules require.
 
 **How it is built**
 
-- `QCVault.sol`: vault, forecast ledger, qualification gate, CUSUM monitor, guarded swaps. The t test is done without a square root: S > 0 and S²(n−1) ≥ z²(nQ − S²).
+- `QCVault.sol`: vault, forecast ledger, qualification gate, CUSUM monitor, guarded swaps through HSKSwap's SwapRouter02. The t test is done without a square root: S > 0 and S²(n−1) ≥ z²(nQ − S²).
 - 54 Foundry tests against unmodified Uniswap V3 bytecode, an end-to-end run of the agent on a local chain, and a fork test against the real HSKSwap pool. All run in CI.
-- The agent is about 300 lines of standard-library Python plus Foundry's `cast` for signing.
-- The dashboard is a static page. Its chat box answers in Korean and English from the published record and turns change requests (size, cooldown, loss limit, round length, pause) into a transaction for the owner's wallet.
+- The agent is about 300 lines of standard-library Python plus Foundry's `cast` for signing, run from GitHub Actions. Every forecast is published with its inputs and its hash is stored on-chain.
+- TradeNyang's backend is TypeScript with viem and the official MCP SDK; its vault tools were verified through the MCP server against the real contract on a local chain. 38 backend tests.
 
 **Limits we know about**
 
-- Not audited. Balances are kept small.
+- Not audited. The two parts are connected for reading only: the chat does not execute trades.
 - An operator willing to move the pool price with their own money could buy outcomes. At this pool's depth that costs roughly 1 USDT per round, so the deadband must grow with the vault.
-- The forecaster uses one reference venue. If that feed fails, the agent recites the baseline and scores zero for the round.
+- The forecaster's edge is small, and it uses one reference venue. If that feed fails, the agent recites the baseline and scores zero for the round.
 
-**Links:** repository `https://github.com/hajinmo0725-max/gongjeong-hsk`, dashboard `https://hajinmo0725-max.github.io/gongjeong-hsk/`
+**Next:** deploy to mainnet and let the record accumulate; let the chat hand the owner a transaction to sign; use Chainlink CCIP, HSK Chain's cross-chain standard, to read a second venue's price on-chain.
+
+**Links:** repository `https://github.com/hajinmo0725-max/gongjeong-hsk` (TradeNyang is in `tradenyang/`, upstream `https://github.com/hiroshi145009/tradenyang`), Korean overview `docs/OVERVIEW.md`
 
 ## Demo video script (about 2 minutes 30 seconds)
 
