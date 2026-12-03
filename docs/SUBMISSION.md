@@ -5,11 +5,11 @@ The BUIDL text below is written for a submission made before mainnet deployment.
 
 ## BUIDL page (English)
 
-**Name:** Gongjeong (공정) with TradeNyang
+**Name:** TradeNyang
 
 **Track:** AI Agent Trading
 
-**One line:** A trading agent on HSK Chain that has to earn its permission to trade, and loses it when its forecasts stop beating the baseline.
+**One line:** An AI trading agent for HSKSwap that has to earn its permission to trade on-chain, and loses it when its forecasts stop beating the baseline.
 
 **The problem**
 
@@ -19,9 +19,9 @@ An agent with no edge trades inside its limits forever and bleeds fees.
 
 **What we built**
 
-Two parts that work together.
+TradeNyang has two parts that work together: an on-chain vault we call Gongjeong (공정, Korean for "process" as in process control), and a conversational layer.
 
-*Gongjeong* is the on-chain side: a vault, an agent, and a qualification gate. It applies acceptance
+*The vault (Gongjeong, `QCVault.sol`)* is the on-chain side: a vault, an agent, and a qualification gate. It applies acceptance
 testing and control charts, the tools a factory uses on a production process, to a trading agent.
 
 1. Every two hours the agent commits a probability forecast (down, flat, up) for the HSKSwap WHSK/USDT pool.
@@ -33,9 +33,9 @@ The agent cannot improve its record by choosing what gets scored. It may not tra
 open, the result is read from the oracle at the horizon rather than when someone resolves the round,
 and a round left unresolved is booked as a loss. The agent key can never withdraw.
 
-*TradeNyang* is the conversational side: an MCP server and Korean dashboard for HSKSwap. Connected to
+*The conversational layer* is an MCP server and Korean dashboard for HSKSwap. Connected to
 an AI client such as Claude or Codex, it searches pools, compares quotes across fee tiers with the
-on-chain Quoter, and analyses liquidity. We added tools that read the Gongjeong vault, so a user can
+on-chain Quoter, and analyses liquidity. It has tools that read the vault, so a user can
 ask in plain language what stage the agent is in, how its forecasts have scored, what its trading cap
 is, and why it is not allowed to trade right now.
 
@@ -68,7 +68,7 @@ deployment workflow is ready. We will deploy to mainnet if selected for the demo
 
 **Next:** deploy to mainnet and let the record accumulate; let the chat hand the owner a transaction to sign; use Chainlink CCIP, HSK Chain's cross-chain standard, to read a second venue's price on-chain.
 
-**Links:** repository `https://github.com/hajinmo0725-max/gongjeong-hsk` (TradeNyang is in `tradenyang/`, upstream `https://github.com/hiroshi145009/tradenyang`), Korean overview `docs/OVERVIEW.md`
+**Links:** repository `https://github.com/hajinmo0725-max/gongjeong-hsk` (contracts and agent at the root, the MCP server and dashboard in `tradenyang/`; the MCP server's upstream is `https://github.com/hiroshi145009/tradenyang`), Korean overview `docs/OVERVIEW.md`
 
 ## Demo video script (about 2 minutes 30 seconds)
 
