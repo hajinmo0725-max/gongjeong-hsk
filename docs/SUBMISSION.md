@@ -68,7 +68,7 @@ deployment workflow is ready. We will deploy to mainnet if selected for the demo
 
 **Next:** deploy to mainnet and let the record accumulate; let the chat hand the owner a transaction to sign; use Chainlink CCIP, HSK Chain's cross-chain standard, to read a second venue's price on-chain.
 
-**Links:** repository `https://github.com/hajinmo0725-max/gongjeong-hsk` (contracts and agent at the root, the MCP server and dashboard in `tradenyang/`; the MCP server's upstream is `https://github.com/hiroshi145009/tradenyang`), Korean overview `docs/OVERVIEW.md`
+**Links:** repository `https://github.com/hiroshi145009/tradenyang` (MCP server and dashboard at the root, the vault contracts, agent and research in `vault/`), Korean overview `vault/docs/OVERVIEW.md`
 
 ## Demo video script (about 2 minutes 30 seconds)
 
