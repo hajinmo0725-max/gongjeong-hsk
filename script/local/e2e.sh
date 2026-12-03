@@ -64,3 +64,6 @@ for r in l["rounds"]:
 assert l["rounds"][0]["status"] in ("Scored", "Voided") and l["rounds"][1]["status"] == "Open"
 print("e2e ok")
 PY
+
+# Optional: run another check against the same chain before it is shut down.
+if [ -n "${E2E_HOOK:-}" ]; then say "hook"; eval "$E2E_HOOK"; fi

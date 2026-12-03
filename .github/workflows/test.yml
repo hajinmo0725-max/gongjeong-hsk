@@ -21,3 +21,15 @@ jobs:
       - run: forge test -vv
       - name: Agent end to end on a local chain
         run: bash script/local/e2e.sh
+  tradenyang:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tradenyang
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test -w backend

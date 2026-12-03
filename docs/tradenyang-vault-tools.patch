@@ -1,0 +1,288 @@
+diff --git a/.env.example b/.env.example
+index 66264ad..6a3eea1 100644
+--- a/.env.example
++++ b/.env.example
+@@ -21,3 +21,6 @@ HOST=127.0.0.1
+ # Reserved for future integrations. Leave these empty.
+ OPENAI_API_KEY=
+ DEV_WALLET_ADDRESS=
++
++# Gongjeong QCVault to read through the MCP vault tools (optional)
++QC_VAULT_ADDRESS=
+diff --git a/README.md b/README.md
+index 0b20556..8c1cf67 100644
+--- a/README.md
++++ b/README.md
+@@ -1,5 +1,7 @@
+ # TradeNyang (매매냥이)
+ 
++> 이 폴더는 [hiroshi145009/tradenyang](https://github.com/hiroshi145009/tradenyang)의 `654ef57` 커밋을 가져온 것이다. 여기에 Gongjeong 금고를 읽는 MCP 도구 두 개를 추가했다. 추가한 파일은 `backend/src/vault/qc-vault.ts`, `backend/src/mcp/vault-tools.ts`, `backend/test/vault-tools.test.ts`이고, `backend/src/mcp/tools.ts`에는 등록 코드 두 줄을 넣었다.
++
+ *Your Purr-fect AI Trading Agent.*
+ 
+ 처음 방문하셨다면 실제 견적 예시로 매매냥이 사용법을 살펴보세요. [프로젝트 소개와 첫 견적 조회](docs/PROJECT_OVERVIEW.md)
+@@ -69,6 +71,17 @@ claude mcp add --transport http tradenyang http://127.0.0.1:3001/mcp
+ 
+ 수량은 사람이 읽는 토큰 단위의 십진 문자열로 입력한다. 예를 들어 `"1000"`은 USDT 1,000개다. `50` bps는 0.5%이며 사용자 허용치다. 블록 시점의 가격 충격, 이후 체결에서 발생할 슬리피지, 가스 비용은 각각 다른 값이다. WHSK와 네이티브 HSK는 별도 자산이다. 미확인 APY·24시간 거래량·가스 차감 후 순수령량은 추정하지 않는다.
+ 
++### Gongjeong 금고 조회
++
++같은 MCP 서버가 [Gongjeong](https://github.com/hajinmo0725-max/gongjeong-hsk) 금고의 온체인 상태를 읽는다. 금고 주소는 서버 환경 변수 `QC_VAULT_ADDRESS`로 지정하거나 도구 인자 `vaultAddress`로 넘긴다. RPC를 바꾸려면 `QC_VAULT_RPC_URL`을 쓴다. 두 도구 모두 읽기 전용이다.
++
++| 이름 | 용도 |
++|---|---|
++| `get_agent_vault_status` | 에이전트의 자격 단계, 예측 성적(평균 점수 차와 t 통계량), 다음 심사 조건, 현재 거래 한도, 금고 가치, 지금 위험을 늘리는 거래를 할 수 없는 이유 |
++| `get_agent_vault_rounds` | 최근 라운드별 예측 확률, 기준선, 결과, 점수 차 (최신순) |
++
++데모 질문: “Gongjeong 금고 상태 알려줘. 에이전트가 지금 왜 거래를 못 해?”, “최근 예측 라운드 5개의 결과와 점수를 보여줘.”
++
+ ### 해커톤 데모
+ 
+ 1. “HashKey Chain에서 HSKSwap 풀을 유동성 순으로 10개 보여줘. TVL을 모르는 풀은 어떤 기준으로 정렬했어?”
+diff --git a/backend/src/mcp/tools.ts b/backend/src/mcp/tools.ts
+index a7ab1ae..65915b1 100644
+--- a/backend/src/mcp/tools.ts
++++ b/backend/src/mcp/tools.ts
+@@ -9,6 +9,7 @@ import { describePool, market, MarketInputError, resolvePoolToken, swapQuote } f
+ import { planPortfolio, portfolioInput } from '../strategies/portfolio.js';
+ import { analyzeWallet } from '../market-data/wallet-portfolio.js';
+ import { draftInput, prepareTrade, type TradeContext } from '../execution/trade-drafts.js';
++import { registerVaultTools } from './vault-tools.js';
+ 
+ const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+ const chainId = z.number().int().positive().describe('HashKey Mainnet is chain 177.').optional();
+@@ -48,6 +49,7 @@ async function run(action: () => Promise<CallToolResult>): Promise<CallToolResul
+ }
+ 
+ export function registerTools(server: McpServer, read = getMarketSnapshot, walletAccess = false, tradeContext?: TradeContext, access: PoolAccess = poolAccess) {
++  registerVaultTools(server);
+   if (tradeContext) {
+     server.registerTool('prepare_trade', {
+       description: 'Create a short-lived HSKSwap draft for the authenticated wallet. Checks its balance, allowance, exact quote and risk limits. Approval and wallet signing are required for any future execution.',
+diff --git a/backend/src/mcp/vault-tools.ts b/backend/src/mcp/vault-tools.ts
+new file mode 100644
+index 0000000..459b673
+--- /dev/null
++++ b/backend/src/mcp/vault-tools.ts
+@@ -0,0 +1,37 @@
++import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
++import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
++import { getAddress } from 'viem';
++import { z } from 'zod';
++import { configuredVault, readVaultRounds, readVaultStatus, vaultClient, type VaultClient } from '../vault/qc-vault.js';
++
++const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
++const vaultAddress = z.string().regex(/^0x[\da-fA-F]{40}$/).describe('Gongjeong QCVault address on HashKey Mainnet. Omit to use the configured vault.').optional();
++
++function result(value: Record<string, unknown>, isError = false): CallToolResult {
++  return { ...(isError && { isError }), structuredContent: value, content: [{ type: 'text', text: JSON.stringify(value) }] };
++}
++
++/** Read-only tools for the Gongjeong vault: the on-chain execution and risk layer that pairs with this service. */
++export function registerVaultTools(server: McpServer, client: VaultClient = vaultClient, env: NodeJS.ProcessEnv = process.env) {
++  const resolve = (value: string | undefined) => value ? getAddress(value) : configuredVault(env);
++  const guard = async (address: string | undefined, action: (vault: `0x${string}`) => Promise<Record<string, unknown>>) => {
++    const vault = resolve(address);
++    if (!vault) return result({ status: 'NEEDS_CLARIFICATION', missingFields: ['vaultAddress'],
++      nextQuestion: '조회할 Gongjeong 금고 주소를 알려주세요.', suggestedOptions: [] });
++    try { return result(await action(vault)); }
++    catch (error) {
++      return result({ status: 'UNAVAILABLE', code: 'VAULT_READ_FAILED', vault,
++        reason: error instanceof Error ? error.message.split('\n')[0] : 'unknown error', queriedAt: new Date().toISOString() }, true);
++    }
++  };
++
++  server.registerTool('get_agent_vault_status', {
++    description: 'Gongjeong 금고의 온체인 상태를 조회합니다. 에이전트의 자격 단계, 예측 성적(t 통계량), 현재 거래 한도, 금고 가치와 지금 거래할 수 없는 이유를 반환합니다. 읽기 전용입니다.',
++    annotations: readOnly, inputSchema: z.object({ vaultAddress }).strict()
++  }, args => guard(args.vaultAddress, vault => readVaultStatus(vault, client)));
++
++  server.registerTool('get_agent_vault_rounds', {
++    description: 'Gongjeong 금고에 기록된 최근 예측 라운드를 조회합니다. 라운드별 예측 확률, 기준선, 결과와 점수 차를 최신순으로 반환합니다. 읽기 전용입니다.',
++    annotations: readOnly, inputSchema: z.object({ vaultAddress, limit: z.number().int().min(1).max(50).default(10) }).strict()
++  }, args => guard(args.vaultAddress, vault => readVaultRounds(vault, args.limit, client)));
++}
+diff --git a/backend/src/vault/qc-vault.ts b/backend/src/vault/qc-vault.ts
+new file mode 100644
+index 0000000..4fe2fef
+--- /dev/null
++++ b/backend/src/vault/qc-vault.ts
+@@ -0,0 +1,116 @@
++import { createPublicClient, getAddress, http, parseAbi, type Address } from 'viem';
++import { mainnet } from '../blockchain/mainnet.js';
++
++// Gongjeong QCVault (https://github.com/hajinmo0725-max/gongjeong-hsk): a vault whose agent must
++// earn its trading tier through scored forecasts. This module only reads it.
++export const qcVaultAbi = parseAbi([
++  'struct Policy { uint32 horizon; uint32 twapWindow; uint32 resolveGrace; int24 deadbandTicks; uint32 tier1Rounds; uint32 tier1MinEvents; uint32 tier1ZX1000; uint16 tier1CapBps; uint32 tier2Rounds; uint32 tier2MinEvents; uint32 tier2ZX1000; uint32 cusumKX1000; uint32 cusumHX1000; uint16 probationCapBps; }',
++  'struct Round { uint40 startTime; int24 startTick; int24 endTick; uint8 status; uint8 outcome; bool traded; int64 scoreDiff; uint16[3] forecast; uint16[3] baseline; bytes32 rationaleHash; }',
++  'function getPolicy() view returns (Policy)',
++  'function getRound(uint256 roundId) view returns (Round)',
++  'function stage() view returns (uint8)',
++  'function paused() view returns (bool)',
++  'function owner() view returns (address)',
++  'function agent() view returns (address)',
++  'function scoredRounds() view returns (uint256)',
++  'function eventRounds() view returns (uint256)',
++  'function looksTaken() view returns (uint8)',
++  'function sumDiff() view returns (int256)',
++  'function sumDiffSquared() view returns (uint256)',
++  'function cusum() view returns (uint256)',
++  'function cusumLimit() view returns (uint256)',
++  'function tradeCapBase() view returns (uint256)',
++  'function nav() view returns (uint256)',
++  'function roundCount() view returns (uint256)',
++  'function hasOpenRound() view returns (bool)',
++  'function currentBaseline() view returns (uint16[3])'
++]);
++
++const STAGES = ['Unqualified', 'Tier1', 'Tier2', 'Halted'] as const;
++const ROUND_STATUS = ['None', 'Open', 'Scored', 'Voided', 'Forfeited'] as const;
++const OUTCOMES = ['down', 'flat', 'up'] as const;
++const SCORE_SCALE = 1e8;
++const BASE_DECIMALS = 1e6; // the vault's base token is USDT
++
++/** The single call the reader needs; viem's PublicClient satisfies it and tests can fake it. */
++export type VaultClient = { readContract(args: { address: Address; abi: typeof qcVaultAbi; functionName: string; args?: readonly unknown[] }): Promise<unknown> };
++
++export const vaultClient: VaultClient = createPublicClient({
++  transport: http(process.env.QC_VAULT_RPC_URL ?? mainnet.rpcUrl, { timeout: 15000 })
++}) as unknown as VaultClient;
++
++export function configuredVault(env: NodeJS.ProcessEnv = process.env): Address | null {
++  const value = env.QC_VAULT_ADDRESS;
++  return value && /^0x[\da-fA-F]{40}$/.test(value) ? getAddress(value) : null;
++}
++
++const usdt = (raw: bigint) => Number(raw) / BASE_DECIMALS;
++const percent = (bps: number) => bps / 100;
++
++export async function readVaultStatus(vault: Address, client: VaultClient = vaultClient) {
++  const read = <T>(functionName: string) => client.readContract({ address: vault, abi: qcVaultAbi, functionName }) as Promise<T>;
++  const [policy, stageId, paused, owner, agent, scored, events, looks, sumDiff, sumDiffSquared, cusum, cusumLimit, cap, nav, rounds, open, baseline] =
++    await Promise.all([
++      read<Record<string, number>>('getPolicy'), read<number>('stage'), read<boolean>('paused'), read<Address>('owner'), read<Address>('agent'),
++      read<bigint>('scoredRounds'), read<bigint>('eventRounds'), read<number>('looksTaken'), read<bigint>('sumDiff'), read<bigint>('sumDiffSquared'),
++      read<bigint>('cusum'), read<bigint>('cusumLimit'), read<bigint>('tradeCapBase'), read<bigint>('nav'), read<bigint>('roundCount'),
++      read<boolean>('hasOpenRound'), read<readonly number[]>('currentBaseline')
++    ]);
++
++  const n = Number(scored);
++  const s = Number(sumDiff) / SCORE_SCALE;
++  const q = Number(sumDiffSquared) / (SCORE_SCALE * SCORE_SCALE);
++  const variance = n > 1 ? (q - (s * s) / n) / (n - 1) : 0;
++  const tStatistic = n > 1 && variance > 0 ? (s / n) / Math.sqrt(variance / n) : null;
++  const stage = STAGES[Number(stageId)] ?? 'Unknown';
++  const looksTaken = Number(looks);
++  const nextLook = looksTaken >= 2 ? null : looksTaken === 0
++    ? { look: 1, roundsRequired: policy.tier1Rounds, eventRoundsRequired: policy.tier1MinEvents, tThreshold: policy.tier1ZX1000 / 1000, capIfPassedPct: percent(policy.tier1CapBps) }
++    : { look: 2, roundsRequired: policy.tier2Rounds, eventRoundsRequired: policy.tier2MinEvents, tThreshold: policy.tier2ZX1000 / 1000, capIfPassedPct: 100 };
++
++  // Why the agent can or cannot add risk right now, in the order the contract checks.
++  const blockers: string[] = [];
++  if (paused) blockers.push('금고가 일시정지 상태입니다. 소유자가 정지를 풀어야 합니다.');
++  if (stage === 'Halted') blockers.push('예측 성적이 관리 한계를 넘어 에이전트가 정지되었습니다. 보유 자산을 줄이는 거래만 가능하며 소유자가 재심사를 시작해야 합니다.');
++  if (open) blockers.push('라운드가 열려 있습니다. 에이전트는 라운드를 확정한 뒤 다음 예측을 내기 전에만 거래할 수 있습니다.');
++  if (stage === 'Unqualified' && cap === 0n) blockers.push('자격 심사를 통과하지 못했고 수습 한도가 0입니다.');
++  const notes: string[] = [];
++  if (stage === 'Unqualified' && cap > 0n) notes.push(`자격 심사 전이므로 수습 한도(${usdt(cap)} USDT)까지만 거래할 수 있습니다.`);
++  if (nextLook) notes.push(`다음 심사는 채점된 라운드 ${nextLook.roundsRequired}개와 가격이 움직인 라운드 ${nextLook.eventRoundsRequired}개가 쌓인 뒤 t 통계량이 ${nextLook.tThreshold} 이상이어야 통과합니다.`);
++
++  return {
++    status: 'OK' as const, chainId: mainnet.id, vault, owner, agent, stage, paused: Boolean(paused),
++    canAddRiskNow: blockers.length === 0 && cap > 0n, blockers, notes,
++    record: { scoredRounds: n, roundsWithPriceMove: Number(events), looksTaken, meanScoreDiff: n ? s / n : null, tStatistic,
++      scoreDefinition: '기준선의 Brier 점수에서 에이전트의 Brier 점수를 뺀 값입니다. 양수이면 에이전트가 기준선보다 낫습니다.' },
++    nextLook,
++    controlChart: cusumLimit > 0n ? { cusum: Number(cusum) / SCORE_SCALE, limit: Number(cusumLimit) / SCORE_SCALE } : null,
++    tradeCapUsdt: usdt(cap), vaultValueUsdt: usdt(nav), roundCount: Number(rounds), hasOpenRound: Boolean(open),
++    baselineForecastPct: { down: percent(baseline[0]), flat: percent(baseline[1]), up: percent(baseline[2]) },
++    policy: { roundHours: policy.horizon / 3600, twapMinutes: policy.twapWindow / 60, deadbandTicks: policy.deadbandTicks,
++      probationCapPct: percent(policy.probationCapBps), tier1CapPct: percent(policy.tier1CapBps) },
++    source: 'Gongjeong QCVault · HashKey Mainnet', queriedAt: new Date().toISOString()
++  };
++}
++
++export async function readVaultRounds(vault: Address, limit: number, client: VaultClient = vaultClient) {
++  const count = Number(await client.readContract({ address: vault, abi: qcVaultAbi, functionName: 'roundCount' }) as bigint);
++  const first = Math.max(0, count - limit);
++  const raw = await Promise.all(Array.from({ length: count - first }, (_, i) =>
++    client.readContract({ address: vault, abi: qcVaultAbi, functionName: 'getRound', args: [BigInt(first + i)] }) as Promise<{
++      startTime: number; startTick: number; endTick: number; status: number; outcome: number; traded: boolean; scoreDiff: bigint;
++      forecast: readonly number[]; baseline: readonly number[]; rationaleHash: string }>));
++  const pct = (v: readonly number[]) => ({ down: percent(v[0]), flat: percent(v[1]), up: percent(v[2]) });
++  return {
++    status: 'OK' as const, chainId: mainnet.id, vault, roundCount: count,
++    rounds: raw.map((r, i) => {
++      const state = ROUND_STATUS[Number(r.status)] ?? 'Unknown';
++      const settled = state === 'Scored';
++      return { id: first + i, startedAt: new Date(Number(r.startTime) * 1000).toISOString(), state,
++        outcome: settled ? OUTCOMES[Number(r.outcome)] : null, forecastPct: pct(r.forecast), baselinePct: pct(r.baseline),
++        scoreDiff: settled || state === 'Forfeited' ? Number(r.scoreDiff) / SCORE_SCALE : null,
++        tickChange: settled ? Number(r.endTick) - Number(r.startTick) : null, rationaleHash: r.rationaleHash };
++    }).reverse(),
++    source: 'Gongjeong QCVault · HashKey Mainnet', queriedAt: new Date().toISOString()
++  };
++}
+diff --git a/backend/test/vault-tools.test.ts b/backend/test/vault-tools.test.ts
+new file mode 100644
+index 0000000..e9eddd2
+--- /dev/null
++++ b/backend/test/vault-tools.test.ts
+@@ -0,0 +1,56 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { readVaultRounds, readVaultStatus, type VaultClient } from '../src/vault/qc-vault.js';
++
++const vault = '0x3333333333333333333333333333333333333333';
++const policy = { horizon: 7200, twapWindow: 600, resolveGrace: 21600, deadbandTicks: 5, tier1Rounds: 30, tier1MinEvents: 8, tier1ZX1000: 1645,
++  tier1CapBps: 2000, tier2Rounds: 60, tier2MinEvents: 16, tier2ZX1000: 2326, cusumKX1000: 500, cusumHX1000: 4000, probationCapBps: 500 };
++
++function fake(values: Record<string, unknown>, rounds: unknown[] = []): VaultClient {
++  return { readContract: async ({ functionName, args }) => {
++    if (functionName === 'getRound') return rounds[Number((args as bigint[])[0])];
++    if (!(functionName in values)) throw new Error(`unexpected read ${functionName}`);
++    return values[functionName];
++  } };
++}
++const base = { getPolicy: policy, stage: 0, paused: false, owner: vault, agent: vault, scoredRounds: 0n, eventRounds: 0n, looksTaken: 0,
++  sumDiff: 0n, sumDiffSquared: 0n, cusum: 0n, cusumLimit: 0n, tradeCapBase: 1_000_000n, nav: 40_000_000n, roundCount: 0n, hasOpenRound: false,
++  currentBaseline: [1359, 7671, 970] };
++
++test('an unqualified vault reports the probation allowance and what the first look needs', async () => {
++  const s = await readVaultStatus(vault, fake(base));
++  assert.equal(s.stage, 'Unqualified');
++  assert.equal(s.tradeCapUsdt, 1);
++  assert.equal(s.vaultValueUsdt, 40);
++  assert.equal(s.canAddRiskNow, true);
++  assert.equal(s.record.tStatistic, null);
++  assert.deepEqual(s.nextLook, { look: 1, roundsRequired: 30, eventRoundsRequired: 8, tThreshold: 1.645, capIfPassedPct: 20 });
++  assert.match(s.notes[0], /수습 한도/);
++});
++
++test('the t statistic matches the textbook value computed from the on-chain sums', async () => {
++  // score differences 0.1, 0.3, -0.1, 0.2 → mean 0.125, sample sd 0.170783, t = 1.46385
++  const d = [0.1, 0.3, -0.1, 0.2].map(v => BigInt(Math.round(v * 1e8)));
++  const s = await readVaultStatus(vault, fake({ ...base, scoredRounds: 4n, sumDiff: d.reduce((a, b) => a + b, 0n), sumDiffSquared: d.reduce((a, b) => a + b * b, 0n) }));
++  assert.ok(Math.abs(s.record.meanScoreDiff! - 0.125) < 1e-12);
++  assert.ok(Math.abs(s.record.tStatistic! - 1.46385) < 1e-4);
++});
++
++test('a halted, paused vault with an open round lists every reason it cannot add risk', async () => {
++  const s = await readVaultStatus(vault, fake({ ...base, stage: 3, paused: true, hasOpenRound: true, tradeCapBase: 0n, looksTaken: 2, cusum: 90_000_000n, cusumLimit: 80_000_000n }));
++  assert.equal(s.stage, 'Halted');
++  assert.equal(s.canAddRiskNow, false);
++  assert.equal(s.blockers.length, 3);
++  assert.equal(s.nextLook, null);
++  assert.deepEqual(s.controlChart, { cusum: 0.9, limit: 0.8 });
++});
++
++test('rounds come back newest first, with scores only for settled rounds', async () => {
++  const round = (status: number, outcome: number, scoreDiff: bigint) => ({ startTime: 1_800_000_000, startTick: -301560, endTick: -301500, status, outcome,
++    traded: false, scoreDiff, forecast: [1727, 7725, 548], baseline: [1359, 7671, 970], rationaleHash: '0x' + '00'.repeat(32) });
++  const r = await readVaultRounds(vault, 10, fake({ roundCount: 2n }, [round(2, 2, -46_840_000n), round(1, 0, 0n)]));
++  assert.equal(r.rounds.length, 2);
++  assert.deepEqual(r.rounds.map(x => [x.id, x.state, x.outcome, x.scoreDiff]), [[1, 'Open', null, null], [0, 'Scored', 'up', -0.4684]]);
++  assert.equal(r.rounds[1].tickChange, 60);
++  assert.deepEqual(r.rounds[0].forecastPct, { down: 17.27, flat: 77.25, up: 5.48 });
++});

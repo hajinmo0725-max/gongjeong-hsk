@@ -44,6 +44,7 @@ The agent can never withdraw. The owner always can.
 | `agent/run.py` | One agent cycle: resolve, forecast, optionally trade |
 | `script/local/e2e.sh` | Runs the agent against a local chain with real Uniswap V3 |
 | `research/` | Read-only data collector, backtest and gate simulation |
+| `tradenyang/` | TradeNyang: pool analytics and an MCP server (by hiroshi145009), extended with tools that read this vault |
 | `data/` | 45 days of pool history and reference prices |
 
 ## What the data said
