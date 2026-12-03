@@ -1,5 +1,7 @@
 # Gongjeong (공정)
 
+한국어 설명서: [docs/OVERVIEW.md](docs/OVERVIEW.md) (두 프로젝트를 함께 설명한다)
+
 A trading agent on HSK Chain that has to **earn** its permission to trade, and loses it when its
 forecasts stop being better than chance. Entry for the HSK Chain Horizon Hackathon · Seoul, Track 1
 (AI Agent Trading).
